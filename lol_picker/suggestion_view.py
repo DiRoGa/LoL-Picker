@@ -5,7 +5,7 @@ from rich.layout import Layout
 from rich.panel import Panel
 from rich.text import Text
 
-from suggestions import Evidence
+from lol_picker.suggestions import Evidence
 
 
 # (minimum games, mark, style, meaning). The marks differ so colour is not the only cue.

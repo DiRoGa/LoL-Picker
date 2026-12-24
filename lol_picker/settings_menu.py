@@ -3,11 +3,11 @@ from rich.layout import Layout
 from rich.panel import Panel
 from rich.text import Text
 
-from history import PATCH_FILTERS, QUEUE_FILTERS
-from lcu_client import LCUClient, LCUClientError
-from live_settings import LANES, load_settings, save_settings
-from models.Api_Request import RiotApiError
-from tui import first_visible, keyboard, line, move, row
+from lol_picker.history import PATCH_FILTERS, QUEUE_FILTERS
+from lol_picker.lcu_client import LCUClient, LCUClientError
+from lol_picker.live_settings import LANES, load_settings, save_settings
+from lol_picker.models.Api_Request import RiotApiError
+from lol_picker.tui import first_visible, keyboard, line, move, row
 
 
 RETURN_TO_MAIN = "main_menu"

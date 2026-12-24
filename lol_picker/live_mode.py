@@ -1,13 +1,13 @@
 import time
 
-from lcu_client import LCUClient, LCUClientError, account_identity_match
-from live_game_data import (
+from lol_picker.lcu_client import LCUClient, LCUClientError, account_identity_match
+from lol_picker.live_game_data import (
     LiveClientDataClient,
     LiveClientDataError,
     format_live_game_snapshot,
 )
-from models.Api_Request import RiotApiError
-from suggestions import build_suggestions
+from lol_picker.models.Api_Request import RiotApiError
+from lol_picker.suggestions import build_suggestions
 
 
 LIVE_DATA_POLL_INTERVAL = 5

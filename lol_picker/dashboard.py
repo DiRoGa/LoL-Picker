@@ -6,11 +6,11 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from history import filter_records, opponent_winrates
-from lcu_client import account_identity_match
-from live_settings import rank_bans, rank_matchups
-from models.Api_Request import RiotApiError
-from suggestion_view import evidence_text, reliability_legend
+from lol_picker.history import filter_records, opponent_winrates
+from lol_picker.lcu_client import account_identity_match
+from lol_picker.live_settings import rank_bans, rank_matchups
+from lol_picker.models.Api_Request import RiotApiError
+from lol_picker.suggestion_view import evidence_text, reliability_legend
 
 
 MATCHUP_ROWS = 5

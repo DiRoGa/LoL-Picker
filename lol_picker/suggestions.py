@@ -5,8 +5,8 @@ Everything here only reads. The player picks, bans and sets runes in League.
 
 from dataclasses import dataclass
 
-from history import champion_lane_counts, filter_records, lane_winrates, opponent_winrates
-from live_settings import (
+from lol_picker.history import champion_lane_counts, filter_records, lane_winrates, opponent_winrates
+from lol_picker.live_settings import (
     _banned_champion_ids,
     _opponent_champions,
     _own_ban_action,
@@ -15,7 +15,7 @@ from live_settings import (
     rank_bans,
     rank_champions,
 )
-from models.Api_Request import RiotApiError
+from lol_picker.models.Api_Request import RiotApiError
 
 
 LANE_NAMES = {
