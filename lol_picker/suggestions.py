@@ -16,6 +16,7 @@ from lol_picker.live_settings import (
     rank_champions,
 )
 from lol_picker.models.Api_Request import RiotApiError
+from lol_picker.tips import champ_select_tips
 
 
 LANE_NAMES = {
@@ -74,6 +75,7 @@ class Suggestions:
     pick_note: str = ""
     rune_note: str = ""
     ban_done: bool = False
+    tips: tuple = ()
 
 
 def _own_player(session):
@@ -267,6 +269,15 @@ def build_suggestions(user, api, settings, client, prepared=None):
     stats = lane_winrates(records, lane, opponent_id)
     names = _rune_names(api, prepared)
 
+    opponent = _champion_name(catalog, opponent_id) if opponent_id is not None else None
+
+    def tips(champion_id):
+        return champ_select_tips(
+            records, lane,
+            (champion_id, _champion_name(catalog, champion_id)) if champion_id else None,
+            (opponent_id, opponent) if opponent else None,
+        )
+
     own_player = _own_player(session)
     own_champion = int(own_player.get("championId") or 0)
     if own_champion > 0 and not _own_pick_action(session):
@@ -278,9 +289,9 @@ def build_suggestions(user, api, settings, client, prepared=None):
             pick_note=f"You picked {_champion_name(catalog, own_champion)}.",
             runes=(_rune_suggestion(settings, own_champion, stats, catalog, names),),
             rune_note="Set this page yourself in League.",
+            tips=tips(own_champion),
         )
 
-    opponent = _champion_name(catalog, opponent_id) if opponent_id is not None else None
     if opponent:
         title = f"{lane_name} vs {opponent}"
         if is_guess:
@@ -326,4 +337,5 @@ def build_suggestions(user, api, settings, client, prepared=None):
             for champion_id in rune_order[:SUGGESTION_COUNT]
         ),
         rune_note="" if rune_order else "Runes appear with your picks.",
+        tips=tips(rune_order[0] if rune_order else None),
     )

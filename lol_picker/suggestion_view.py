@@ -16,6 +16,8 @@ RELIABILITY = (
     (0, "·", "white", "under 10: a hint at most"),
 )
 COLUMN_MIN_WIDTH = 72
+CHOOSING_LINES = 18  # Lines that the columns keep before the tips get any.
+PICKED_LINES = 11
 FINISHED_WIDTH = 18  # A column with nothing left to decide.
 FIRST_PICK_STYLE = "bold reverse bright_magenta"
 
@@ -99,6 +101,34 @@ def _rune_column(console, suggestions, width, height):
     return result
 
 
+def tip_lines(tip):
+    mark = "► " if tip.from_games else "- "
+    lines = [Text(mark + tip.advice, style="bold" if tip.from_games else "")]
+    if tip.figure:
+        lines.append(Text(f"  {tip.figure}", style="dim"))
+    return lines
+
+
+def _tips_area(console, tips, width, room):
+    """Return (content, height) for the tips that fit in ``room`` lines."""
+    if not tips or room < 1:
+        return None, 0
+    if room < 4:
+        # No space for a box: only the most specific tip.
+        text = f"Tip: {tips[0].advice}"
+        if tips[0].figure:
+            text += f" {tips[0].figure}."
+        return Text(text, no_wrap=True, overflow="ellipsis"), 1
+    lines = []
+    for tip in tips:
+        more = lines + tip_lines(tip)
+        if lines and _height(console, more, width - 4) + 2 > room:
+            break
+        lines = more
+    size = min(room, _height(console, lines, width - 4) + 2)
+    return Panel(Group(*lines), title="Tips", border_style="magenta"), size
+
+
 def render_suggestions(console, suggestions, width, height):
     """Return the champion select content for an area of the given size."""
     layout = Layout(name="suggestions")
@@ -109,12 +139,18 @@ def render_suggestions(console, suggestions, width, height):
     legend = reliability_legend()
     legend.no_wrap = True
     legend.overflow = "ellipsis"
-    layout.split_column(
-        Layout(Group(*head), name="head", size=2),
-        Layout(name="columns"),
-        Layout(legend, name="legend", size=1),
-    )
-    body_height = max(1, height - 3)
+    # Bans, picks and runes come first; the tips use the lines they leave free.
+    picked = suggestions.ban_done and not suggestions.picks
+    wanted = PICKED_LINES if picked else CHOOSING_LINES
+    room = height - 3 - wanted
+    if width >= COLUMN_MIN_WIDTH:
+        room = max(1, room)  # One list needs every line; columns can spare one.
+    tips, tips_height = _tips_area(console, suggestions.tips, width, room)
+    parts = [Layout(Group(*head), name="head", size=2), Layout(name="columns")]
+    if tips:
+        parts.append(Layout(tips, name="tips", size=tips_height))
+    layout.split_column(*parts, Layout(legend, name="legend", size=1))
+    body_height = max(1, height - 3 - tips_height)
 
     if width < COLUMN_MIN_WIDTH:
         # Too narrow for columns: one list, without a ban section once it is over.
@@ -136,7 +172,6 @@ def render_suggestions(console, suggestions, width, height):
 
     # A finished column shrinks, and the others get its space.
     ban_width = FINISHED_WIDTH if suggestions.ban_done else width * 3 // 10
-    picked = suggestions.ban_done and not suggestions.picks
     pick_width = FINISHED_WIDTH + 4 if picked else (width - ban_width) * 45 // 100
     rune_width = width - ban_width - pick_width
 

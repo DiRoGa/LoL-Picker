@@ -1,3 +1,4 @@
+import textwrap
 from datetime import datetime, timezone
 
 from rich.columns import Columns
@@ -45,11 +46,17 @@ class MatchupsPanel:
             notes = (reliability_legend(), Text(self.contents[2]))
             used = 4 + sum(len(note.wrap(console, inner)) for note in notes)
             limit = max(1, min(MAX_MATCHUP_ROWS, options.height - used))
+            if used + limit > options.height:
+                yield render_matchups_panel(*self.contents, limit, short_legend=True)
+                return
         yield render_matchups_panel(*self.contents, limit)
 
 
-def render_matchups_panel(records, names, basis, limit=MATCHUP_ROWS):
+def render_matchups_panel(records, names, basis, limit=MATCHUP_ROWS, short_legend=False):
     """Show the lane opponents the player does best and worst against."""
+    legend = reliability_legend()
+    if short_legend:
+        legend.no_wrap, legend.overflow = True, "ellipsis"
     stats = opponent_winrates(records)
     tables = Table.grid(expand=True, padding=(0, 2))
     tables.add_column(ratio=1)
@@ -64,7 +71,7 @@ def render_matchups_panel(records, names, basis, limit=MATCHUP_ROWS):
         ),
     )
     return Panel(
-        Group(tables, Text(""), reliability_legend(), Text(basis, style="dim")),
+        Group(tables, Text(""), legend, Text(basis, style="dim")),
         title="Your matchups",
         border_style="cyan",
     )
@@ -222,7 +229,7 @@ def champion_names(api, errors):
 
 def load_mastery_panel(user, api, errors):
     try:
-        api.user_champion_data(user, top_n=10)
+        api.user_champion_data(user)
     except RiotApiError as exc:
         errors.append(f"Champion mastery: {exc.message}")
         return Panel("Champion mastery data unavailable.", title="Champion mastery")
@@ -237,6 +244,30 @@ def build_dashboard_panels(records, settings, names, mastery_panel):
         render_last_match_panel(records),
         mastery_panel,
     ]
+
+
+def tip_pages(tips, width):
+    """Return [(title, lines)] to show one after another, two lines at most each.
+
+    A tip that does not fit whole takes two pages: the advice and then its figure.
+    """
+    pages = []
+    for tip in tips:
+        title = "Tip from your games" if tip.from_games else "Tip"
+        advice = [Text(text, style="bold") for text in textwrap.wrap(tip.advice, width)]
+        figure = [Text(text, style="dim") for text in textwrap.wrap(tip.figure, width)]
+        if len(advice) + len(figure) <= 2:
+            pages.append((title, advice + figure))
+        else:
+            pages += [(title, advice), (title, figure)]
+    return pages
+
+
+def render_tips_panel(tips, width, turn=0):
+    """Show one tip. The next ``turn`` shows the next one."""
+    pages = tip_pages(tips, max(10, width - 4))
+    title, lines = pages[turn % len(pages)]
+    return Panel(Group(*lines), title=title, border_style="magenta")
 
 
 def render_friends_panel(friends, width, offset=0):
