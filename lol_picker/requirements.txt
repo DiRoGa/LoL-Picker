@@ -1,0 +1,7 @@
+# Needs Python 3.10 or newer (menu.py uses match/case).
+
+# menu.py and everything it imports
+rich>=13.0
+requests>=2.31
+urllib3>=2.0
+python-dotenv>=1.0
