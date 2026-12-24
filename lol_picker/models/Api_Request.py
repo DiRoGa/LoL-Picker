@@ -8,7 +8,7 @@ from collections import deque
 
 import requests
 
-from lol_picker.history import HistoryStore, compact_match
+from lol_picker.history import HistoryStore, compact_match, compact_timeline
 from lol_picker.models.User import User, RankedTier
 
 
@@ -211,7 +211,7 @@ class Api_Requests:
         }
 
 
-    def user_champion_data(self, user, top_n=10):
+    def user_champion_data(self, user, top_n=None):
         if user.champion_pool:
             return
 
@@ -235,15 +235,15 @@ class Api_Requests:
                 )
 
 
-    def user_ranked_data(self, user):
-        if user.ranked_tiers:
+    def user_ranked_data(self, user, refresh=False, background=False):
+        if user.ranked_tiers and not refresh:
             return
 
         url = (
             f"https://{user.region}.api.riotgames.com/lol/league/v4/entries/by-puuid/"
             f"{user.puuid}"
         )
-        response = self.__response_manager(url)
+        response = self.__response_manager(url, background)
         if not isinstance(response, list):
             raise RiotApiError(200, "Invalid ranked data response.")
 
@@ -259,6 +259,13 @@ class Api_Requests:
             ranked_by_queue.get("RANKED_SOLO_5x5"),
             ranked_by_queue.get("RANKED_FLEX_SR"),
         )
+        try:
+            for ranked in filter(None, user.ranked_tiers):
+                self.history.log_rank(
+                    user.puuid, ranked.queue_type, ranked.tier, ranked.rank, ranked.points,
+                )
+        except sqlite3.Error as exc:
+            raise RiotApiError(0, f"Could not save the LP history: {exc}") from exc
 
 
     def user_match_history(self, user, count=20, start=0, background=False):
@@ -316,6 +323,31 @@ class Api_Requests:
                     self.history.add(user.puuid, match_id, compact_match(match, user.puuid))
                 if len(match_ids) < count:
                     break
+        except sqlite3.Error as exc:
+            raise RiotApiError(0, f"Could not save the match history: {exc}") from exc
+
+    def sync_timelines(self, user, depth, background=False, should_stop=None):
+        """Download the lane phase of the last ``depth`` games that do not have it yet."""
+        account_region = PLATFORM_TO_ACCOUNT_REGION.get(user.region)
+        try:
+            for match_id, record in self.history.missing_timelines(user.puuid, depth):
+                if should_stop is not None and should_stop():
+                    return
+                url = (
+                    f"https://{account_region}.api.riotgames.com/lol/match/v5/matches/"
+                    f"{requests.utils.quote(match_id)}/timeline"
+                )
+                try:
+                    timeline = compact_timeline(
+                        self.__response_manager(url, background), record, user.puuid,
+                    )
+                except RiotApiError as exc:
+                    if exc.status_code >= 500:
+                        continue  # Try this one again on the next download.
+                    if exc.status_code != 404:
+                        raise
+                    timeline = None
+                self.history.add_timeline(user.puuid, match_id, timeline)
         except sqlite3.Error as exc:
             raise RiotApiError(0, f"Could not save the match history: {exc}") from exc
 

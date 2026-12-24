@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 
@@ -74,6 +75,10 @@ def _participant_rune_page(participant):
     }
 
 
+# The usual end of the lane phase.
+LANE_PHASE_MINUTES = 14
+
+
 def _lane(participant):
     return str(participant.get("teamPosition") or "").upper()
 
@@ -107,6 +112,7 @@ def compact_match(match, puuid):
         "champion_id": int(player["championId"]),
         "champion": player.get("championName", "Unknown"),
         "lane": lane,
+        "side": team_id,
         "win": bool(player.get("win")),
         "rival_id": int(rival["championId"]) if rival else None,
         "queue": int(info.get("queueId") or 0),
@@ -129,6 +135,85 @@ def compact_match(match, puuid):
         "gold": int(player.get("goldEarned", 0)),
         "champion_level": int(player.get("champLevel", 0)),
         "kill_participation": (kills + assists) / team_kills if team_kills else 0,
+    }
+
+
+def record_side(record):
+    """Return 100 (blue), 200 (red) or None. Older saved matches do not hold the side."""
+    if record.get("side"):
+        return record["side"]
+    seen = record["lanes_seen"]
+    me = [record["champion_id"], record["lane"]]
+    # Riot lists the five players of the blue side first.
+    if len(seen) != 10 or seen.count(me) != 1:
+        return None
+    return 100 if seen.index(me) < 5 else 200
+
+
+def _enemy_id(record, player_id, lane):
+    """Return the participant id of the enemy in a lane, or None if it is not certain."""
+    seen = record["lanes_seen"]
+    if len(seen) != 10 or not 1 <= player_id <= 10:
+        return None
+    if seen[player_id - 1] != [record["champion_id"], record["lane"]]:
+        return None
+    enemies = range(6, 11) if player_id <= 5 else range(1, 6)
+    found = [number for number in enemies if seen[number - 1][1] == lane]
+    return found[0] if len(found) == 1 else None
+
+
+def compact_timeline(timeline, record, puuid):
+    """Return the player's lane phase, or None if the timeline cannot be used.
+
+    Values that Riot's data does not make certain are None. Nothing about other
+    players is kept, except whether the enemy jungler took part in a death.
+    """
+    info = timeline.get("info", {})
+    player_id = next(
+        (
+            int(item["participantId"]) for item in info.get("participants", [])
+            if item.get("puuid") == puuid
+        ),
+        None,
+    )
+    frames = info.get("frames", [])
+    if player_id is None or not frames:
+        return None
+
+    jungler = _enemy_id(record, player_id, "JUNGLE")
+    rival = _enemy_id(record, player_id, record["lane"])
+    end = LANE_PHASE_MINUTES * 60 * 1000
+    deaths = jungle_deaths = wards = 0
+    for frame in frames:
+        for event in frame.get("events", []):
+            if event.get("timestamp", end) >= end:
+                continue
+            if event.get("type") == "CHAMPION_KILL" and event.get("victimId") == player_id:
+                deaths += 1
+                attackers = [event.get("killerId"), *(event.get("assistingParticipantIds") or [])]
+                jungle_deaths += jungler in attackers
+            elif (
+                event.get("type") == "WARD_PLACED"
+                and event.get("creatorId") == player_id
+                and event.get("wardType") != "UNDEFINED"
+            ):
+                wards += 1
+
+    # Riot saves one frame a minute, a few milliseconds late.
+    at_end = next(
+        (
+            frame.get("participantFrames", {}) for frame in frames
+            if end <= frame.get("timestamp", 0) < end + 60000
+        ),
+        {},
+    )
+    mine = at_end.get(str(player_id))
+    other = at_end.get(str(rival)) if rival else None
+    return {
+        "deaths": deaths,
+        "jungle_deaths": jungle_deaths if jungler else None,
+        "wards": wards,
+        "gold_diff": int(mine["totalGold"]) - int(other["totalGold"]) if mine and other else None,
     }
 
 
@@ -160,6 +245,16 @@ class HistoryStore:
                     "CREATE TABLE IF NOT EXISTS matches ("
                     "account TEXT NOT NULL, match_id TEXT NOT NULL, played_at INTEGER NOT NULL, "
                     "data TEXT, PRIMARY KEY (account, match_id))"
+                )
+                database.execute(
+                    "CREATE TABLE IF NOT EXISTS timelines ("
+                    "account TEXT NOT NULL, match_id TEXT NOT NULL, data TEXT, "
+                    "PRIMARY KEY (account, match_id))"
+                )
+                database.execute(
+                    "CREATE TABLE IF NOT EXISTS ranked_log ("
+                    "account TEXT NOT NULL, queue TEXT NOT NULL, seen_at INTEGER NOT NULL, "
+                    "tier TEXT NOT NULL, rank TEXT NOT NULL, lp INTEGER NOT NULL)"
                 )
         except sqlite3.Error:
             database.close()
@@ -195,17 +290,75 @@ class HistoryStore:
             self.version += 1
 
     def records(self, account):
-        """Return the account's saved matches, newest first."""
+        """Return the account's saved matches, newest first.
+
+        ``timeline`` holds the lane phase of a match, or None if there is none.
+        """
         with self._lock:
             if account not in self._records:
                 self._records[account] = [
-                    json.loads(row[0]) for row in self._db.execute(
-                        "SELECT data FROM matches WHERE account = ? AND data IS NOT NULL "
+                    {**json.loads(data), "timeline": json.loads(timeline) if timeline else None}
+                    for data, timeline in self._db.execute(
+                        "SELECT matches.data, timelines.data FROM matches "
+                        "LEFT JOIN timelines USING (account, match_id) "
+                        "WHERE account = ? AND matches.data IS NOT NULL "
                         "ORDER BY played_at DESC, match_id DESC",
                         (account,),
                     )
                 ]
             return list(self._records[account])
+
+    def missing_timelines(self, account, depth):
+        """Return [(match_id, record)] without a timeline among the last games with lanes."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT match_id, matches.data, timelines.match_id IS NOT NULL FROM matches "
+                "LEFT JOIN timelines USING (account, match_id) "
+                "WHERE account = ? AND matches.data IS NOT NULL "
+                "ORDER BY played_at DESC, match_id DESC",
+                (account,),
+            ).fetchall()
+        games = [(match_id, json.loads(data), done) for match_id, data, done in rows]
+        games = [game for game in games if game[1]["lane"] and not game[1]["remake"]]
+        return [(match_id, record) for match_id, record, done in games[:depth] if not done]
+
+    def add_timeline(self, account, match_id, timeline):
+        """Save a lane phase. None marks a timeline that must not be asked for again."""
+        with self._lock:
+            with self._db:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO timelines VALUES (?, ?, ?)",
+                    (account, match_id, json.dumps(timeline) if timeline else None),
+                )
+            self._records.pop(account, None)
+            self.version += 1
+
+    def log_rank(self, account, queue, tier, rank, lp):
+        """Remember a rank, because Riot only gives the current one."""
+        entry = (tier, rank, int(lp))
+        with self._lock:
+            last = self._db.execute(
+                "SELECT tier, rank, lp FROM ranked_log WHERE account = ? AND queue = ? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (account, queue),
+            ).fetchone()
+            if last == entry:
+                return
+            with self._db:
+                self._db.execute(
+                    "INSERT INTO ranked_log VALUES (?, ?, ?, ?, ?, ?)",
+                    (account, queue, int(time.time()), *entry),
+                )
+            self.version += 1
+
+    def rank_log(self, account, queue):
+        """Return [(seconds, tier, rank, lp)], oldest first."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT seen_at, tier, rank, lp FROM ranked_log "
+                "WHERE account = ? AND queue = ? ORDER BY rowid",
+                (account, queue),
+            ).fetchall()
 
 
 # =========================
@@ -260,7 +413,7 @@ def _count(results, key, won):
     result[1] += 1
 
 
-def _rune_history(records):
+def rune_history(records):
     results = {}
     for record in records:
         page = record["runes"]
@@ -300,7 +453,7 @@ def lane_winrates(records, lane=None, opponent_id=None):
                 sum(record["win"] for record in matchup) / len(matchup) if matchup else None
             ),
             "matchup_games": len(matchup),
-            "runes": {"general": _rune_history(played), "matchup": _rune_history(matchup)},
+            "runes": {"general": rune_history(played), "matchup": rune_history(matchup)},
         }
     return stats
 
@@ -332,6 +485,7 @@ class HistorySync(threading.Thread):
 
     FULL_DEPTH = 500
     REFRESH_DEPTH = 100
+    TIMELINE_DEPTH = 100  # One more request for each game, so only the recent ones.
     REFRESH_SECONDS = 300
     RETRY_SECONDS = 60
 
@@ -360,14 +514,17 @@ class HistorySync(threading.Thread):
         }.get(self.state, "")
 
     def run(self):
-        depth = self.FULL_DEPTH
+        # The recent games first, so that tips do not wait for the whole history.
+        depths = (self.REFRESH_DEPTH, self.FULL_DEPTH)
         while not self._stopped.is_set():
             self._wake.clear()
             self.state = "updating"
             try:
-                self.api.sync_history(
-                    self.user, depth, background=True, should_stop=self._stopped.is_set
-                )
+                options = {"background": True, "should_stop": self._stopped.is_set}
+                for depth in depths:
+                    self.api.sync_history(self.user, depth, **options)
+                    self.api.sync_timelines(self.user, self.TIMELINE_DEPTH, **options)
+                self.api.user_ranked_data(self.user, refresh=True, background=True)
             except Exception as exc:  # A failed download must not end the thread.
                 self.state = "paused"
                 self.error = f"Match history: {exc}"
@@ -375,6 +532,6 @@ class HistorySync(threading.Thread):
             else:
                 self.state = "ready"
                 self.error = None
-                depth = self.REFRESH_DEPTH
+                depths = (self.REFRESH_DEPTH,)
                 pause = self.REFRESH_SECONDS
             self._wake.wait(pause)

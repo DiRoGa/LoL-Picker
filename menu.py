@@ -2,7 +2,6 @@ import textwrap
 import time
 
 from rich.console import Console, Group
-from rich.table import Table
 from rich.panel import Panel
 from rich.text import Text
 from rich.layout import Layout
@@ -16,8 +15,9 @@ from lol_picker.dashboard import (
     load_mastery_panel,
     render_friends_panel,
     render_recent_matches_panel,
+    render_tips_panel,
 )
-from lol_picker.history import HistorySync
+from lol_picker.history import HistorySync, filter_records
 from lol_picker.lcu_client import LCUClient, LCUClientError
 from lol_picker.live_mode import run_live_mode
 from lol_picker.live_settings import (
@@ -27,7 +27,9 @@ from lol_picker.live_settings import (
     save_account,
 )
 from lol_picker.settings_menu import settings_menu
+from lol_picker.stats_screens import ChampionsScreen, RankedScreen
 from lol_picker.suggestion_view import render_suggestions
+from lol_picker.tips import general_tips
 from lol_picker.tui import Display, first_visible, keyboard, line, move, row
 
 api = Api_Requests()
@@ -35,13 +37,14 @@ console = Console()
 
 MENU_ITEMS = (
     ("1", "Live game"),
-    ("2", "Champion mastery"),
-    ("3", "Ranked statistics"),
+    ("2", "My champions"),
+    ("3", "Ranked progress"),
     ("4", "Recent matches"),
     ("5", "Settings"),
     ("6", "Change account"),
     ("0", "Exit"),
 )
+STATS_SCREENS = {"2": ChampionsScreen, "3": RankedScreen}
 MENU_HINT = "↑↓ move   ENTER or number open   ESC overview"
 REGIONS = (
     "euw1", "eun1", "na1", "br1", "la1", "la2", "kr", "jp1", "tr1", "ru",
@@ -49,8 +52,32 @@ REGIONS = (
 )
 
 
+TIPS_HEIGHT = 4
+TITLE_WIDTH = 16
+
+
 def render_header():
     return Panel("[bold magenta]LoL Picker[/]", border_style="magenta", padding=(0, 2))
+
+
+def _top_bar(tips, tip_turn, width, height, has_errors):
+    """The title with the rotating tips at its right, or None without space for them."""
+    roomy = height >= 30
+    if not tips:
+        return Layout(render_header(), size=3) if roomy else None
+    if not roomy:
+        # The window title already says the name, and errors matter more than tips.
+        if has_errors:
+            return None
+        return Layout(render_tips_panel(tips, width, tip_turn), size=TIPS_HEIGHT)
+    if width < 72:
+        return Layout(render_tips_panel(tips, width, tip_turn), size=TIPS_HEIGHT)
+    bar = Layout(size=TIPS_HEIGHT)
+    bar.split_row(
+        Layout(render_header(), size=TITLE_WIDTH),
+        Layout(render_tips_panel(tips, width - TITLE_WIDTH, tip_turn)),
+    )
+    return bar
 
 
 # =========================
@@ -273,13 +300,14 @@ def _main_layout(
     selected=0,
     scroll_offset=0,
     in_champ_select=False,
+    tips=(),
+    tip_turn=0,
 ):
     width = console.size.width
     height = console.size.height
     error_height = _error_panel_height(errors, width)
     menu_height = len(MENU_ITEMS) + 2
     parts = [
-        Layout(render_header(), size=3),
         Layout(name="body"),
         Layout(line(MENU_HINT, "dim"), size=1),
         Layout(
@@ -288,9 +316,9 @@ def _main_layout(
     ]
     if error_height:
         parts.append(Layout(_render_error_panel(errors, width), size=error_height))
-    if height < 30:
-        # The window title says the same, and the space is worth more.
-        parts.pop(0)
+    top_bar = _top_bar(tips, tip_turn, width, height, bool(errors))
+    if top_bar:
+        parts.insert(0, top_bar)
     layout = Layout(name="root")
     layout.split_column(*parts)
 
@@ -574,6 +602,7 @@ class MainMenu:
     FRIENDS_SECONDS = 15
     REDRAW_SECONDS = 0.4
     SLIDE_SECONDS = 8
+    TIP_SECONDS = 7
 
     def __init__(self, display, account, names, mastery_panel, history_sync, auto_live, errors):
         self.display = display
@@ -594,6 +623,7 @@ class MainMenu:
         self.next_friends = 0
         self.next_redraw = 0
         self.built = {}
+        self.tips = ()
 
     def load_settings(self):
         self.errors[:] = [
@@ -615,6 +645,9 @@ class MainMenu:
             self.built = {key: build_dashboard_panels(
                 api.match_records(self.account), self.settings, self.names, self.mastery_panel,
             )}
+            self.tips = general_tips(
+                filter_records(api.match_records(self.account), self.settings)[0]
+            )
         slides = self.built[key]
         return slides[int((time.monotonic() - self.started) // self.SLIDE_SECONDS) % len(slides)]
 
@@ -626,8 +659,9 @@ class MainMenu:
                 error for error in self.errors if not error.startswith("Match history:")
             ]
         errors = self.errors + ([sync_error] if sync_error else [])
+        dashboard = self.dashboard()  # It also brings the tips up to date.
         return _main_layout(
-            self.action_panel or self.dashboard(),
+            self.action_panel or dashboard,
             self.friends,
             errors + self.action_errors,
             self.account,
@@ -636,6 +670,8 @@ class MainMenu:
             self.selected,
             int((time.monotonic() - self.started) * 2),
             self.auto_live.watcher.in_champ_select(),
+            self.tips,
+            int((time.monotonic() - self.started) // self.TIP_SECONDS),
         )
 
     def tick(self):
@@ -671,6 +707,10 @@ class MainMenu:
         self.action_panel = None
         if choice == "1":
             self.auto_live.open(by_itself=False)
+        elif choice in STATS_SCREENS:
+            STATS_SCREENS[choice](
+                api, self.display, self.account, self.settings, self.names, self.auto_live,
+            ).run()
         elif choice == "5":
             settings_menu(api, self.display, self.action_errors, self.auto_live)
             self.action_errors.clear()  # load_settings reports the same problem.
@@ -678,137 +718,11 @@ class MainMenu:
         else:
             self.action_panel = Panel("Loading...", title=MENU_ITEMS[int(choice) - 1][1])
             self.display.show(self.draw())
-            self.action_panel = {
-                "2": render_most_played_champions,
-                "3": render_ranked_stats,
-                "4": render_match_history_panel,
-            }[choice](self.account, self.action_errors)
+            self.action_panel = render_match_history_panel(self.account, self.action_errors)
         return None
 
     def run(self):
         return self.display.run(self.draw, self.handle, self.tick, self.auto_live)
-
-
-# =========================
-# MENU OPTIONS
-# =========================
-def render_most_played_champions(account, errors=None):
-    try:
-        api.user_champion_data(account, top_n=10)
-    except RiotApiError as exc:
-        if errors is not None:
-            errors.append(exc.message)
-            return Panel("Champion mastery data unavailable.", title="Champion mastery")
-        return Panel(f"[bold red]{exc.message}[/]", title="Error", border_style="red")
-
-    if not account.champion_pool:
-        return Panel(
-            "[italic red]No champion mastery data available[/]",
-            title="Error",
-            border_style="red"
-        )
-
-    champions = sorted(
-        account.champion_pool,
-        key=lambda c: c.mastery_points,
-        reverse=True
-    )
-
-    table = Table(
-        show_header=True,
-        header_style="bold cyan",
-        expand=True,
-        show_lines=False
-    )
-
-    table.add_column(
-        "Champion",
-        style="bold magenta",
-        no_wrap=True
-    )
-    table.add_column(
-        "Description",
-        overflow="fold",
-        ratio=3
-    )
-    table.add_column(
-        "Mastery Points",
-        justify="right",
-        style="bold green",
-        no_wrap=True
-    )
-
-    for champ in champions:
-        champion_name = Text.assemble(
-            (champ.name, "bold"),
-            (" — ", "dim"),
-            (champ.title, "italic")
-        )
-
-        table.add_row(
-            champion_name,
-            f"{champ.description}\n",
-            f"{champ.mastery_points:,}"
-        )
-
-    return Panel(
-        table,
-        title="🏆 Champion mastery",
-        border_style="magenta",
-        padding=(1, 1)
-    )
-
-
-def render_ranked_stats(user, errors=None):
-    try:
-        api.user_ranked_data(user)
-    except RiotApiError as exc:
-        if errors is not None:
-            errors.append(exc.message)
-            return Panel("Ranked statistics unavailable.", title="Ranked statistics")
-        return Panel(f"[bold red]{exc.message}[/]", title="Error", border_style="red")
-
-    table = Table(show_header=True, header_style="bold cyan", expand=True)
-    table.add_column("Queue")
-    table.add_column("Tier")
-    table.add_column("LP", justify="right")
-    table.add_column("Win rate", justify="right")
-
-    for ranked in user.ranked_tiers:
-        if ranked is None:
-            continue
-
-        winrate = f"{ranked.winrate:.1f}%"
-        tier_styles = {
-            "IRON": "dim white",
-            "BRONZE": "yellow",
-            "SILVER": "white",
-            "GOLD": "bold yellow",
-            "PLATINUM": "cyan",
-            "EMERALD": "bold green",
-            "DIAMOND": "bold blue",
-            "MASTER": "bold magenta",
-            "GRANDMASTER": "bold bright_magenta",
-            "CHALLENGER": "bold bright_cyan",
-        }
-        tier_text = Text(
-            f"{ranked.tier} {ranked.rank}",
-            style=tier_styles.get(ranked.tier.upper(), "bold"),
-        )
-        queue_name = "Solo/Duo" if ranked.queue_type == "RANKED_SOLO_5x5" else "Flex"
-
-        table.add_row(
-            queue_name,
-            tier_text,
-            str(ranked.points),
-            winrate
-        )
-
-    return Panel(
-        table,
-        title="📊 Ranked statistics",
-        border_style="cyan"
-    )
 
 
 # =========================

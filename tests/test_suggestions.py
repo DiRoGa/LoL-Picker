@@ -1,6 +1,6 @@
 """Simulated champion selects. No test talks to Riot or to a real League client.
 
-Run from the lol_picker folder:
+Run from the LoL-Picker folder:
     .venv\\Scripts\\python.exe -m unittest discover -s tests
 """
 
@@ -118,6 +118,9 @@ class FakeRiot:
         self.history = history
         self.urls = []
         self.errors = {}
+        self.ranked = []
+        self.masteries = []
+        self.timelines = {}
 
     def __call__(self, url, **_kwargs):
         self.urls.append(url)
@@ -150,7 +153,12 @@ class FakeRiot:
         if "/summoners/" in url:
             return FakeResponse({"profileIconId": 1, "summonerLevel": 30})
         if "/champion-masteries/" in url:
-            return FakeResponse([])
+            return FakeResponse(self.masteries)
+        if "/entries/" in url:
+            return FakeResponse(self.ranked)
+        if url.endswith("/timeline"):
+            timeline = self.timelines.get(int(url.split("_")[-1].split("/")[0]))
+            return FakeResponse(timeline or {}, 200 if timeline else 404)
         return FakeResponse(self.history[int(url.rsplit("_", 1)[1])])
 
 
@@ -462,7 +470,7 @@ class AccountTests(ChampSelectCase):
             self.assertIsNone(load_account())
 
     def test_menu_runs_changes_account_and_exits(self):
-        with patch("builtins.input", side_effect=["2", "4", "6"]), patch(
+        with patch("builtins.input", side_effect=["2", "0", "3", "0", "4", "6"]), patch(
             "menu._read_friends", return_value=("Connected", [])
         ):
             self.assertTrue(menu.main_menu(self.user))
@@ -674,16 +682,17 @@ class InteractiveCase(ChampSelectCase):
 
 class InteractiveTests(InteractiveCase):
     def test_arrows_and_enter(self):
-        # Down to Champion mastery, wrap up to Exit, and up again to Change account.
+        # Down to My champions, wrap up to Exit, and up again to Change account.
         self.assertTrue(self.play(
-            DOWN, ENTER, self.sees("> 2. Champion mastery"), UP, UP, UP, ENTER,
+            DOWN, ENTER, self.sees("Sort: < Win rate"), ESC, self.sees("> 2. My champions"),
+            UP, UP, UP, ENTER,
         ))
         self.assertFalse(self.play(UP, ENTER))
 
     def test_numbers_work_with_and_without_enter(self):
         # The old habit of ENTER after the number must not choose anything in Settings.
         self.assertFalse(self.play("5\r", self.sees("(x) Win rate"), "0", "0"))
-        self.assertFalse(self.play("2", "4\r", "0"))
+        self.assertFalse(self.play("2", ESC, "4\r", "0"))
         self.assertTrue(self.play("6\r"))
 
     def test_settings_change_at_once_and_stay_open(self):
@@ -722,10 +731,10 @@ class InteractiveTests(InteractiveCase):
     def test_champion_select_opens_by_itself_once(self):
         self.assertTrue(self.play(
             self.start_champ_select, lambda: self.drawn, 1.1, ESC,
-            self.sees("1. Live game (pick now)"), 0.5, "2", self.sees("Champion mastery"),
+            self.sees("1. Live game (pick now)"), 0.5, "2", self.sees("My champions"),
             # A later champion select opens again.
             lambda: self.drawn.clear() or True, self.end_champ_select, 0.3,
-            self.start_champ_select, lambda: self.drawn, 1.1, "m", "6",
+            self.start_champ_select, lambda: self.drawn, 1.1, "m", ESC, "6",
         ))
         self.assertEqual(self.drawn[0].bans[0].champion, "Darius")
         self.assertEqual({method for method, _ in self.league.calls}, {"GET"})
