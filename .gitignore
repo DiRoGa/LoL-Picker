@@ -1,11 +1,16 @@
+# Private: the Riot API key and personal data
 .env
+account.json
+live_settings.json
+dashboard_data.json
+*.sqlite3
+
+# Python
 __pycache__/
 *.py[cod]
-'.venv/'
-'lol_picker_backup_*/'
-'build/'
-'dist/'
-'account.json'
-'live_settings.json'
-'dashboard_data.json'
-'*.sqlite3'
+.venv/
+
+# Builds and local copies
+build/
+dist/
+lol_picker_backup_*/

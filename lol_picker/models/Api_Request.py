@@ -8,8 +8,8 @@ from collections import deque
 
 import requests
 
-from history import HistoryStore, compact_match
-from models.User import User, RankedTier
+from lol_picker.history import HistoryStore, compact_match
+from lol_picker.models.User import User, RankedTier
 
 
 class RiotApiError(Exception):

@@ -2,7 +2,7 @@
 
 import threading
 
-from lcu_client import LCUClient, LCUClientError, account_identity_match
+from lol_picker.lcu_client import LCUClient, LCUClientError, account_identity_match
 
 
 class ClientWatcher(threading.Thread):

@@ -54,7 +54,7 @@ Run these commands in PowerShell:
 
 ```powershell
 git clone https://github.com/DiRoGa/LoL-Picker.git
-cd LoL-Picker\lol_picker
+cd LoL-Picker
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
@@ -72,7 +72,7 @@ Never share or commit your `.env` file.
 
 ## Usage
 
-From the `lol_picker` folder:
+From the `LoL-Picker` folder:
 
 ```powershell
 .venv\Scripts\python.exe menu.py
@@ -124,7 +124,7 @@ Suggestions come only from champions you have already played, so a new account h
 
 ## Tests
 
-The tests use simulated data and never contact Riot or a real client. From the `lol_picker` folder:
+The tests use simulated data and never contact Riot or a real client. From the `LoL-Picker` folder:
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests
@@ -132,16 +132,16 @@ The tests use simulated data and never contact Riot or a real client. From the `
 
 ## Project structure
 
-The current app is in [`lol_picker`](lol_picker). The Python files outside that folder belong to an earlier version, which worked differently.
+Run `menu.py`; the rest of the code is in [`lol_picker`](lol_picker) and the tests are in [`tests`](tests).
 
 | File | Purpose |
 | --- | --- |
-| [`menu.py`](lol_picker/menu.py) | Entry point, main menu and Live game screen |
-| [`suggestions.py`](lol_picker/suggestions.py) | Pick, ban and rune suggestions |
-| [`live_settings.py`](lol_picker/live_settings.py) | Saved settings and ranking formulas |
-| [`history.py`](lol_picker/history.py) | Local match history and statistics |
-| [`lcu_client.py`](lol_picker/lcu_client.py) | Read-only access to the League client |
-| [`models/Api_Request.py`](lol_picker/models/Api_Request.py) | Riot API requests |
+| [`menu.py`](menu.py) | Entry point, main menu and Live game screen |
+| [`lol_picker/suggestions.py`](lol_picker/suggestions.py) | Pick, ban and rune suggestions |
+| [`lol_picker/live_settings.py`](lol_picker/live_settings.py) | Saved settings and ranking formulas |
+| [`lol_picker/history.py`](lol_picker/history.py) | Local match history and statistics |
+| [`lol_picker/lcu_client.py`](lol_picker/lcu_client.py) | Read-only access to the League client |
+| [`lol_picker/models/Api_Request.py`](lol_picker/models/Api_Request.py) | Riot API requests |
 
 ## Legal
 
